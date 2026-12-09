@@ -1,0 +1,37 @@
+{
+  "trigger": {
+    "kind": "parry",
+    "phase": "success",
+    "source": "*"
+  },
+  "priority": 100,
+  "layers": [
+    {
+      "type": "breakwind",
+      "at": "success",
+      "particle": "minecraft:crit",
+      "sound": "minecraft:entity.player.attack.crit",
+      "volume": 1.0,
+      "pitch": 1.0
+    },
+    {
+      "type": "ring",
+      "at": "success",
+      "color": "#FFFFFF",
+      "alpha": 0.4,
+      "radiusStart": 0.7,
+      "radiusEnd": 3.0,
+      "thickness": 0.4,
+      "segments": 48,
+      "growTicks": 4,
+      "fadeTicks": 8
+    },
+    {
+      "type": "screen",
+      "at": "success",
+      "fovPunch": 8.0,
+      "vignette": 0.35,
+      "fadeTicks": 8
+    }
+  ]
+}

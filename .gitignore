@@ -1,0 +1,9 @@
+# Gradle caches and build output
+.gradle/
+build/
+
+# Development run directory (worlds, configs, logs, downloaded assets)
+run/
+
+# Local compile-only third-party jars (KubeJS / Rhino); never commit them
+libs/

@@ -1,0 +1,29 @@
+{
+  "trigger": {
+    "kind": "parry",
+    "phase": "start",
+    "source": "*"
+  },
+  "priority": 90,
+  "layers": [
+    {
+      "type": "ring",
+      "at": "start",
+      "color": "#FFFFFF",
+      "alpha": 0.22,
+      "radiusStart": 0.4,
+      "radiusEnd": 1.6,
+      "thickness": 0.24,
+      "segments": 48,
+      "growTicks": 4,
+      "fadeTicks": 6
+    },
+    {
+      "type": "screen",
+      "at": "start",
+      "fovPunch": 3.0,
+      "vignette": 0.1,
+      "fadeTicks": 4
+    }
+  ]
+}

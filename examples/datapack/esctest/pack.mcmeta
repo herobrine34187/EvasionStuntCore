@@ -1,0 +1,6 @@
+{
+  "pack": {
+    "pack_format": 48,
+    "description": "EvasionStuntCore dev smoke: emits a stunt for a spawned zombie on world load"
+  }
+}
