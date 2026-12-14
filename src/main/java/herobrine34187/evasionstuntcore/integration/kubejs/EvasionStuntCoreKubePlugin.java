@@ -6,6 +6,7 @@ import dev.latvian.mods.kubejs.script.BindingRegistry;
 import dev.latvian.mods.kubejs.script.ScriptType;
 import herobrine34187.evasionstuntcore.EvasionStuntCore;
 import herobrine34187.evasionstuntcore.core.ScriptHooks;
+import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * KubeJS plugin entry point, discovered through {@code kubejs.plugins.txt}.
@@ -23,6 +24,11 @@ public final class EvasionStuntCoreKubePlugin implements KubeJSPlugin {
         // Install the script veto hook; core code never references KubeJS types.
         // 安装脚本否决钩子；核心代码不引用任何 KubeJS 类型。
         ScriptHooks.setSignalHook(StuntKubeEvents::postSignal);
+        // Second bridge, added 2026-12-11: cancelled incoming damage -> StuntEvents.avoided.
+        // Subscribing here (not in core) keeps KubeJS out of the core classpath.
+        // 第二条桥，2026-12-11 新增：被取消的来袭伤害 -> StuntEvents.avoided。
+        // 在插件里订阅（而不是核心），核心依然不依赖 KubeJS。
+        NeoForge.EVENT_BUS.addListener(StuntKubeEvents::postAvoided);
         EvasionStuntCore.LOG.info("[EvasionStuntCore] KubeJS integration enabled (StuntEvents + StuntCore)");
     }
 

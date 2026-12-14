@@ -142,6 +142,13 @@ public final class EffectBroadcast {
         }
 
         String soundId = getString(p, "sound", DEFAULT_SOUND);
+        // Global mute switch, so a server can keep particles/rings but drop every breakwind sound
+        // without editing each data pack spec.
+        // 全局静音开关：服务端可以保留粒子/环，只关掉所有破风音效，而不用逐个改数据包规格。
+        // Added 2026-12-11 / 2026-12-11 新增。
+        if (!EscConfig.COMMON.breakwindSound.get()) {
+            return;
+        }
         if (!soundId.isBlank() && !"none".equalsIgnoreCase(soundId)) {
             playSound(level, soundId, pos,
                     Mth.clamp(getFloat(p, "volume", 0.8F), 0.0F, 4.0F),

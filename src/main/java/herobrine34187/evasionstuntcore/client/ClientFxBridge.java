@@ -19,6 +19,13 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
  * and keeps a bounded history for debugging (the skeleton only recorded the raw sessions).
  * <p>2026-12-09 变更：开始/结束残影、为本地玩家触发屏幕特效，并保留有上限的历史用于调试
  * （骨架阶段只记录原始会话）。
+ *
+ * <p>Changed 2026-12-11: END payloads render their layers too (ring / screen) and no longer cut the
+ * afterimage trail, so the trail's own fade-out is preserved. An END that carries no drawable layer
+ * still closes the trail immediately. An afterimage layer on END is ignored (START owns sampling).
+ * <p>2026-12-11 变更：END 包也会绘制自己的层（ring / screen），且不再截断残影轨迹，
+ * 因此轨迹自己的淡出得以保留；不带任何可绘制层的 END 仍然立即关闭轨迹。
+ * END 上的 afterimage 层被忽略（采样只归 START 管）。
  */
 public final class ClientFxBridge {
     private static final int MAX_HISTORY = 64;
@@ -57,13 +64,21 @@ public final class ClientFxBridge {
             }
         }
 
+        // END payloads draw their layers too; the trail is left alone so its fade-out survives.
+        // END 包也会绘制自己的层；轨迹保持不动，以保住淡出。
+        // Changed 2026-12-11: END used to stop the trail and return, which discarded every layer.
+        // 2026-12-11 变更：END 过去会停掉轨迹后直接返回，导致所有层都被丢弃。
+        boolean hasDrawableLayer = payload.fx() != null
+                && (payload.fx().hasRing() || payload.fx().hasScreen());
         if (payload.phase() == StuntPhase.END) {
-            // END always closes the trail; nothing else to do. / END 总是关闭残影，其余无需处理。
-            AfterimageRenderer.stop(payload.entityId());
-            return;
+            if (!hasDrawableLayer) {
+                // No layer to draw: keep the old "END closes the trail" contract.
+                // 没有可绘制的层：保持旧的"END 关闭轨迹"契约。
+                AfterimageRenderer.stop(payload.entityId());
+            }
+        } else {
+            AfterimageRenderer.start(payload);
         }
-
-        AfterimageRenderer.start(payload);
         // Breakwind ring is world-space, so every observer that receives the packet draws its own.
         // 破风环是世界空间特效，收到包的所有观察者各自绘制。
         // Added 2026-12-09 / 2026-12-09 新增。

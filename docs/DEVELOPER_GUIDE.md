@@ -46,10 +46,13 @@
   它们不会被打进产物，也不会成为运行时硬依赖。仓库里不应提交这些第三方 jar。
 - 没有 KubeJS 时，`integration/kubejs` 下的类**根本不会被加载**（`kubejs.plugins.txt` 无人读取），
   信号 / 无敌帧 / 特效照常工作。
-- `examples/` 里有两份可直接用的示例：
+- `examples/` 里有可直接用的示例：
   `examples/kubejs/server_scripts/evasion_stunt.js`（脚本：监听 + 主动上报）与
   `examples/datapack/esctest/`（数据包：世界加载时给一只僵尸发信号，**没有玩家也能验证服务端链路**，
   用法见 §14 的排查思路）。示例默认不生效，需要自己复制到 `kubejs/` 或 `world/datapacks/`。
+- hdam 翻滚桥接示例（起手环 + 完美闪避残影 + 收势环）：
+  `examples/kubejs/server_scripts/hdam_roll.js` + `examples/datapack/hdam/`，说明见 §9.8。
+  <!-- Added 2026-12-11 / 2026-12-11 新增 -->
 
 ---
 
@@ -114,7 +117,7 @@ public record StuntSignal(
     StuntKind kind,
     StuntPhase phase,
     long startTick,        // 服务端 gameTime
-    int durationTicks,     // START 时有效，决定残影采样窗口与 END 时刻
+    int durationTicks,     // START：END 时刻 + 残影采样窗口；SUCCESS：仅残影采样窗口
     float dirX, dirY, dirZ,// 方向；0,0,0 表示"无方向"
     ResourceLocation source,   // 上报者标识
     boolean perfect        // SUCCESS 一般为 true
@@ -146,7 +149,9 @@ SignalDispatcher.onServerTick（每 tick）
 
 - **去重键不包含 source**：同 tick 里两个不同模组上报同一 `(实体, kind, phase)`，只有第一个生效。
 - **Java 事件先于脚本**：脚本的 `event.cancel()` 拦不住已经分发给 Java 监听器的事件（例如玩法模组的窗口开启）。
-- **END 有两个来源**：显式 `emitEnd`（走完整流程）与到期（只发事件，不再命中特效规格——到期后的 `END` 规格不会播放）。
+- **END 有两个来源**：显式 `emitEnd`（走完整流程，会命中 `END` 规格，因此可以画环/屏幕层）与到期
+  （只发事件，**不再命中特效规格**——到期后的 `END` 规格不会播放）。想在动作结束时播特效，必须显式发 END。
+  <!-- Changed 2026-12-11: explicit END now renders END layers on the client / 2026-12-11 变更：显式 END 现在会在客户端绘制 END 层 -->
 
 ---
 
@@ -170,6 +175,9 @@ StuntApi.emit(level, new StuntSignal(player.getId(), StuntKind.DODGE, StuntPhase
 - **仅服务端**：传入客户端 `Level` 会抛 `IllegalStateException`（刻意不做静默失败）。
 - 返回 `false` 表示"被开关关掉 / 被事件取消 / 被脚本否决"。
 - `emitStart` 的方向取你传的 `Vec3`；`emitSuccess` / `emitEnd` 方向为 0、`perfect` 由 `emitSuccess` 置 true。
+- `emitSuccess` 还有一个重载 `emitSuccess(level, entity, kind, durationTicks, source)`：该时长**只**作为
+  客户端残影采样窗口，不会产生调度条目（调度只属于 START）。0 = 一个定格残影，N = N 次采样。
+  <!-- Added 2026-12-11 / 2026-12-11 新增 -->
 
 ### 6.2 事件
 
@@ -189,9 +197,11 @@ static void onStuntSignal(StuntSignalEvent event) {
 |---|---|---|---|
 | `StuntSignalEvent` | 每次 `emit`（未去重时） | ✅ | 不播特效、不触发脚本；其它监听器仍会收到 |
 | `StuntEndedEvent` | 到期 / 显式 END | ❌ | — |
+| `IncomingDamageCancelledEvent` | 来袭伤害结束时已被某人取消（见 §6.5） | ❌ | — |
 
 **优先级建议**：无敌帧内部用 `EventPriority.HIGH`（先判掉）；玩法模组的伤害处理建议 `LOWEST`，
-以便看到最终伤害值。本库**未实测** NeoForge 事件优先级的方向，接入时建议自己打日志确认一次。
+以便看到最终伤害值。优先级方向是 `HIGHEST → LOWEST`，同优先级按注册顺序（`bus 8.0.5` 的
+`EventBus` 只跳过"不接收取消"的监听器，从不中断遍历，已核实）。
 
 ### 6.3 无敌帧 · `InvulnerabilityApi`
 
@@ -216,6 +226,39 @@ InvulnerabilityApi.revoke(entity);               // 动作被打断时提前解�
 
 `ScriptHooks.setSignalHook((level, signal) -> boolean)`：安装一个"脚本否决"钩子，返回 `false` 表示
 "别播这次特效"。KubeJS 桥就是装在这里的。核心代码不 import 任何脚本引擎类型，这是本库"可选脚本"的实现方式。
+
+### 6.5 伤害被取消的通知 · `IncomingDamageCancelledEvent`
+
+**仅服务端**，`NeoForge.EVENT_BUS`，**不可取消**。当一次来袭伤害被"某人"取消后触发，
+触发时伤害已经被挡下（本库用 `EventPriority.LOWEST` + `receiveCanceled = true` 排在所有监听器之后）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `getLevel()` | `ServerLevel` | 发生维度 |
+| `getEntity()` | `LivingEntity` | 没有吃到这次伤害的实体 |
+| `getSource()` | `DamageSource` | 被取消那一下的来源 |
+| `getOriginalAmount()` | float | 未被任何监听器改动前的值 |
+| `getAmount()` | float | 派发结束时看到的值 |
+| `isByEvasionStuntCore()` | boolean | `true` = 本库的无敌帧挡的（用对象身份标记剔除，不会误报成"躲开"） |
+| `getGameTick()` | long | 服务端 `gameTime` |
+
+三条必须记住的语义：
+
+1. **它是事实通知，不是决策点**。要"判定这次是翻滚躲掉的"，请在监听器里结合动作模组自己的状态
+   （例如 hdam 的 `Dodge.isDodging`），再调 `StuntApi.emitSuccess(...)` —— 本库不替你决定 kind。
+2. **"被取消" ≠ "被躲开"**。取消可能来自别的闪避模组、盾牌/创造模式规则、甚至脚本自己 `event.cancel()`
+   （KubeJS 的 `EntityEvents.beforeHurt` 在 `LivingDamageEvent.Pre`，同样会走到这里）。
+3. **同优先级排序风险**：如果某个模组也在 `LOWEST` 且比本库更晚注册监听器，它造成的取消会被漏报。
+   开关：`events.report_cancelled_damage`（默认 `true`）。
+
+```java
+NeoForge.EVENT_BUS.addListener((IncomingDamageCancelledEvent event) -> {
+    if (event.isByEvasionStuntCore()) return;              // 自己的无敌帧不算躲闪
+    if (!MyModApi.isDodging(event.getEntity())) return;      // 结合动作模组的状态
+    StuntApi.emitSuccess((ServerLevel) event.getLevel(), event.getEntity(), StuntKind.ROLL, MyMod.id("dodge"));
+});
+```
+<!-- Added 2026-12-11 / 2026-12-11 新增 -->
 
 ---
 
@@ -259,11 +302,21 @@ data/<namespace>/effects/<name>.json
 | 层 | 参数（默认值） | 合法范围 | 说明 |
 |---|---|---|---|
 | `afterimage` | `count=3`, `intervalTicks=2`, `alpha=0.55`, `color="#66CCFF"`, `fadeTicks=8` | count `0..effects.afterimage_max_instances`；interval `1..20`；alpha `0..1`；fade `1..60` | 每 `intervalTicks` 采样一次姿态，最多 `count` 个，逐个按 `fadeTicks` 淡出 |
-| `breakwind` | `particle="minecraft:sweep_attack"`, `sound="minecraft:entity.player.attack.sweep"`, `volume=0.8`, `pitch=1.0`, `count=12`, `spread=0.35`, `speed=0.05` | count `0..256`；spread `0..4`；speed `0..2`；volume `0..4`；pitch `0.5..2` | 服务端执行业务：粒子 + 音效；`"sound": "none"` 可只留粒子 |
+| `breakwind` | `particle="minecraft:sweep_attack"`, `sound="minecraft:entity.player.attack.sweep"`, `volume=0.8`, `pitch=1.0`, `count=12`, `spread=0.35`, `speed=0.05` | count `0..256`；spread `0..4`；speed `0..2`；volume `0..4`；pitch `0.5..2` | 服务端执行业务：粒子 + 音效；`"sound": "none"` 可只留粒子（反之 `count: 0` 只留音效）；全局静音见 `effects.breakwind_sound` |
 | `ring` | `color="#FFFFFF"`, `alpha=0.35`, `radiusStart=0.6`, `radiusEnd=2.5`, `thickness=0.3`, `segments=48`, `growTicks=6`, `fadeTicks=8` | radius `0..32`；thickness `0.01..2`；segments `3..128`；grow `1..40`；fade `1..60` | 破风空气环（见 7.5） |
 | `screen` | `fovPunch=6.0`, `vignette=0.25`, `fadeTicks=6` | fov `-30..30`；vignette `0..1`；fade `1..60` | 只作用于"本人" |
 
 颜色写法：`"#RRGGBB"` / `"RRGGBB"` / `"0xRRGGBB"`；透明度是独立参数（不要写 `#AARRGGBB`）。
+
+**残影的采样窗口来自信号本身**：`durationTicks` 决定采几个点（`age 0..durationTicks-1`，每 `intervalTicks` 一个，
+最多留 `count` 个）。所以"想要轨迹"= 给信号时长；`SUCCESS` 也能带窗口（`emitSuccess` 的重载，见 §6.1）。
+只想留一个定格残影就把时长留 0。
+
+**音效**：`sound` 必须是**已注册**的 `SoundEvent` id——原版、其它模组注册的，或本库自带的
+`evasionstuntcore:roll` / `:dodge` / `:parry` / `:success`（见 §7.8，资源包可替换其音频）。
+`volume` / `pitch` 会被钳制到上表范围；音效的**可听半径由 `volume` 决定**（原版 `SoundEvent#getRange`：
+`volume ≤ 1` → 16 格，否则 `16 × volume`），与 `effects.broadcast_radius`（只用于粒子）无关；
+想整体静音用 `effects.breakwind_sound`，想单个规格静音写 `"sound": "none"`。
 
 **未知层类型**：忽略该层并 WARN 一次（同一类型只警告一次，不会刷屏）。
 
@@ -271,10 +324,10 @@ data/<namespace>/effects/<name>.json
 
 | 文件 | 触发 | 层 |
 |---|---|---|
-| `roll_default.json` | `roll/start` | breakwind(sweep, 0.8/1.15) + ring(α0.30, 0.6→2.4, 厚0.32, 5g/7f) + screen(6.0/0.25/6) |
-| `dodge_default.json` | `dodge/start` | **afterimage**(3, 2t, 0.55, `#66CCFF`, 8) + breakwind(sweep, 0.7/1.25) + ring(α0.30, 0.5→2.2, 厚0.30, 5/7) + screen(5.0/0.20/5) |
-| `parry_guard.json` | `parry/start` | ring(α0.22, 0.4→1.6, 厚0.24, 4/6) + screen(3.0/0.10/4) —— 刻意没有粒子/音效 |
-| `parry_default.json` | `parry/success` | breakwind(crit, 1.0/1.0) + ring(α0.40, 0.7→3.0, 厚0.40, 4/8) + screen(8.0/0.35/8) |
+| `roll_default.json` | `roll/start` | breakwind(`evasionstuntcore:roll`, 0.8/1.15) + ring(α0.30, 0.6→2.4, 厚0.32, 5g/7f) + screen(6.0/0.25/6) |
+| `dodge_default.json` | `dodge/start` | **afterimage**(3, 2t, 0.55, `#66CCFF`, 8) + breakwind(`evasionstuntcore:dodge`, 0.7/1.25) + ring(α0.30, 0.5→2.2, 厚0.30, 5/7) + screen(5.0/0.20/5) |
+| `parry_guard.json` | `parry/start` | ring(α0.22, 0.4→1.6, 厚0.24, 4/6) + screen(3.0/0.10/4) —— 刻意没有粒子/音效（想加就自己写规格 + `breakwind` 层，`evasionstuntcore:parry` 是现成锚点） |
+| `parry_default.json` | `parry/success` | breakwind(`evasionstuntcore:success`, 1.0/1.0) + ring(α0.40, 0.7→3.0, 厚0.40, 4/8) + screen(8.0/0.35/8) |
 
 - **残影只挂在 `dodge`（闪避）**；翻滚默认不带残影。
 - 破风环 + FOV 冲击三者都有；粒子/音效只在 roll / dodge / parry-success 有。
@@ -295,9 +348,87 @@ data/<namespace>/effects/<name>.json
 
 | 层 | 执行方 | 接收者 |
 |---|---|---|
-| `breakwind` | 服务端 | `effects.broadcast_radius`（默认 48 格）内的玩家；音量按原版衰减 |
+| `breakwind` 粒子 | 服务端 | `effects.broadcast_radius`（默认 48 格）内的玩家 |
+| `breakwind` 音效 | 服务端 | **由 `volume` 决定半径**（原版 `SoundEvent#getRange`：`volume ≤ 1` → 16 格，否则 `16 × volume`；钳制上限 4 → 64 格），不是 `broadcast_radius` |
 | `afterimage` / `ring` | 各自客户端绘制 | `S2C_StuntFx` 的接收者 = **追踪该实体的玩家 + 本人** |
 | `screen` | 客户端（仅本人） | 参数随包广播，但客户端只在 `entityId == 本地玩家` 时采用 |
+
+<!-- Changed 2026-12-11: sound radius follows vanilla volume range, not broadcast_radius / 2026-12-11 变更：音效半径按原版音量规则，与 broadcast_radius 无关 -->
+
+### 7.7 END 相位能画什么
+
+- **显式 `emitEnd` 才会命中 `END` 规格**（到期自动 END 不走特效层），所以"动作结束时的收势环"必须显式发 END。
+- END 包在客户端**会绘制** `ring` / `screen`（以及服务端的 `breakwind`），与 START 一致。
+- END 包**不会启动残影**，也不会截断正在淡出的轨迹：轨迹按自己的 `durationTicks` + `fadeTicks` 自然消失。
+  （`afterimage` 层配在 END 规格上会被忽略。）
+- 例外：END 规格**一层可绘制的都没有**（没有 ring 也没有 screen）时，客户端会立即关闭该实体的轨迹，
+  保持"END 收尾"的旧语义。
+<!-- Added 2026-12-11 / 2026-12-11 新增 -->
+
+### 7.8 音效 id 与资源包
+
+本库注册了 4 个音效 id，默认**重定向**到原版音频（jar 里不含任何 ogg）：
+
+| id | 默认音源 | 谁在用 |
+|---|---|---|
+| `evasionstuntcore:roll` | `minecraft:entity.player.attack.sweep` | `roll_default.json`、hdam 示例 |
+| `evasionstuntcore:dodge` | `minecraft:entity.player.attack.sweep` | `dodge_default.json` |
+| `evasionstuntcore:parry` | `minecraft:entity.shield.block` | 自带规格未用，留给弹反起手 |
+| `evasionstuntcore:success` | `minecraft:entity.player.attack.crit` | `parry_default.json`、完美闪避示例 |
+
+**为什么要有这一层**：资源包**不能凭空新增音效 id**。规格里的 `sound` 在服务端经
+`BuiltInRegistries.SOUND_EVENT` 解析，未注册的 id 直接 WARN 跳过；声音包也只能携带注册表引用。
+所以"换音色"必须有一个**已注册 id** 当锚点——这 4 个就是。
+
+**换成自己的音频（只影响本库）**：做一个资源包，覆盖本库的 `sounds.json`。
+
+```
+你的资源包/
+├─ pack.mcmeta
+└─ assets/evasionstuntcore/
+   ├─ sounds.json
+   └─ sounds/
+      ├─ roll.ogg
+      └─ success.ogg
+```
+
+`pack.mcmeta`（1.21.1 的 `pack_format` 是 48）：
+
+```json
+{ "pack": { "pack_format": 48, "description": "ESC custom sounds" } }
+```
+
+`assets/evasionstuntcore/sounds.json`（只写要换的条目即可）：
+
+```json
+{
+  "roll": {
+    "replace": true,
+    "subtitle": "sound.evasionstuntcore.roll",
+    "sounds": [ { "name": "evasionstuntcore:roll" } ]
+  },
+  "success": {
+    "replace": true,
+    "sounds": [ { "name": "evasionstuntcore:success", "volume": 0.9 } ]
+  }
+}
+```
+
+- **`"replace": true` 必须写**。没有它，条目是**追加**到本库默认音源后面，会和原版音源随机混播
+  （`SoundManager#handleRegistration`：只有新 id 或 `replace = true` 时才整体替换）。
+- `"name": "evasionstuntcore:roll"` 是**文件**（`type` 省略即 `file`），解析到
+  `assets/evasionstuntcore/sounds/roll.ogg`（`Sound.SOUND_LISTER = FileToIdConverter("sounds", ".ogg")`）。
+- 条目里的 `volume` / `pitch` / `weight` 是**音源级**参数（与规格里的 `volume` / `pitch` 相乘）；`stream` 只给长音频用。
+- 想重定向到别的事件（例如某个模组的音效）：`{ "name": "somemod:its_sound", "type": "event" }`。
+- 字幕键 `sound.evasionstuntcore.*` 已在 jar 的 `en_us` / `zh_cn` 里；覆盖后想保留字幕就别删 `subtitle`。
+- 生效方式：资源包放进 `resourcepacks/`，在"资源包"界面启用；改 `sounds.json`/换 ogg 后按 **F3+T** 重载即可，不必重启。
+
+**只替换原版 id（不推荐）**：直接把 `assets/minecraft/sounds/entity/player/attack/sweep.ogg` 换掉也能听到，
+但会同时改掉原版和其它模组用同一 id 的声音。
+
+**验证**：`/playsound evasionstuntcore:roll master @s`——听得到就说明 id 注册与 `sounds.json` 都正常；
+听不到先看日志有没有 `Unable to play unknown soundEvent` / 缺 ogg 的告警。
+<!-- Added 2026-12-11 / 2026-12-11 新增 -->
 
 ---
 
@@ -327,6 +458,7 @@ data/<namespace>/effects/<name>.json
 
 - jar 内 `kubejs.plugins.txt` 声明插件入口类，KubeJS 扫描到后调用：
   `init()` 安装脚本钩子 → `registerEvents()` 注册 `StuntEvents` → `registerBindings()` 注入全局 `StuntCore`。
+- `init()` 里还订阅了本库的 `IncomingDamageCancelledEvent`，转成脚本事件 `StuntEvents.avoided`（2026-12-11 新增）。
 - `StuntCore` **只在 SERVER 脚本作用域注册**（所有方法都需要 `ServerLevel`）。
 - 无 KubeJS 时以上都不会发生，行为等同于"没有脚本层"。
 
@@ -337,10 +469,14 @@ data/<namespace>/effects/<name>.json
 | `StuntEvents.triggered` | `start` | 动作开始 | ✅ `event.cancel()` 压制该信号的特效 |
 | `StuntEvents.success` | `success` | 成功躲伤 / 弹反成功 | ✅ 同上 |
 | `StuntEvents.ended` | `end` | 显式 END **或** `durationTicks` 到期 | ❌ |
+| `StuntEvents.avoided` | — | 来袭伤害被某人取消（`IncomingDamageCancelledEvent`） | ❌ 仅通知 |
 
 取消只影响特效：Java 侧监听器（如玩法模组的窗口）已经先收到信号了。
+`avoided` 是 Java 事件 6.5 的脚本视图：`被取消 ≠ 被躲开`，脚本要自己结合动作模组状态再上报 `SUCCESS`。
 
 ### 9.3 事件对象属性
+
+`triggered` / `success` / `ended`（`StuntSignalKubeEvent`）：
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
@@ -354,13 +490,29 @@ data/<namespace>/effects/<name>.json
 | `event.perfect` | boolean | 是否完美 |
 | `event.direction` | double[] | `[x, y, z]`，无方向时全 0 |
 
+`avoided`（`DamageCancelledKubeEvent`，2026-12-11 新增）：
+
+| 属性 | 类型 | 说明 |
+|---|---|---|
+| `event.entity` | 实体 | 没有吃到伤害的实体（不会为 `null`） |
+| `event.entityId` | int | 实体 id |
+| `event.attacker` | 实体 / `null` | 攻击者 |
+| `event.source` | string | 伤害消息 id，如 `mob` / `player` |
+| `event.damageType` | string | 伤害类型 id，如 `minecraft:mob_attack` |
+| `event.amount` | float | 派发结束时看到的伤害值 |
+| `event.originalAmount` | float | 未被改动前的伤害值 |
+| `event.byEvasionStuntCore` | boolean | `true` = 本库无敌帧挡的 |
+| `event.gameTick` | long | 服务端 gameTime |
+| `event.levelId` | string | 维度 id |
+
 ### 9.4 全局绑定 `StuntCore`
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
 | `StuntCore.emit(entity, kind, durationTicks)` | boolean | 上报 START；方向 = 实体视线 |
 | `StuntCore.emitDir(entity, kind, durationTicks, dx, dy, dz)` | boolean | 上报 START 并显式指定方向（冲刺/位移方向 → 破风环朝向） |
-| `StuntCore.emitSuccess(entity, kind)` | boolean | 上报 SUCCESS（`perfect=true`） |
+| `StuntCore.emitSuccess(entity, kind)` | boolean | 上报 SUCCESS（`perfect=true`，时长 0 → 一个定格残影） |
+| `StuntCore.emitSuccess(entity, kind, durationTicks)` | boolean | 同上，并给残影一个采样窗口（只影响客户端轨迹） |
 | `StuntCore.emitEnd(entity, kind)` | boolean | 上报 END |
 | `StuntCore.grantInvuln(entity, ticks)` | boolean | 授予无敌（受 `max_ticks` 限制） |
 | `StuntCore.remainingInvuln(entity)` | int | 剩余无敌刻数 |
@@ -369,7 +521,7 @@ data/<namespace>/effects/<name>.json
 - `entity` 是任意 `Entity`：玩家、怪物、女仆都可以。纯客户端实体返回 `false`。
 - `kind` 传字符串 `'roll'` / `'dodge'` / `'parry'`。
 - **想看到残影/环，用 `emit` / `emitDir` 并给 `durationTicks`**（残影采样窗口 = 该时长）；
-  `emitSuccess` 的时长是 0，只会留一个瞬间采样。
+  `emitSuccess` 默认时长为 0，只有一个定格残影；要拖出轨迹用 `emitSuccess` 的重载（见 §6.1 / §9.4）。
 - 脚本没有"按规格 id 直接播放"的接口；换特效请改数据包 JSON。
 
 ### 9.5 示例
@@ -449,6 +601,62 @@ PlayerEvents.tick(event => {
 4. `event.direction` 是 `double[]`，且**不保证归一化**。
 5. `event.cancel()` 只在 `triggered` / `success` 有效。
 6. 不要在多个 kind 之间互相上报（例：`roll` 里发 `dodge`、`dodge` 里发 `roll`）——去重只覆盖"同 tick 同 kind 同相位"。
+7. `avoided` 是**通知**，在它里面 `event.cancel()` 无效；判定"这次是躲开"仍要自己结合动作模组状态（§6.5）。
+
+### 9.8 接入"没有事件"的外部模组（以 hdam 为例）
+
+很多动作模组既没有 KubeJS 插件，也不暴露自定义事件，只在服务端留下一个状态（例如 hdam 的翻滚 =
+`Dodge.isDodging(entity)` 为真的 7 刻无敌窗口）。这种集成只有一条路：**在服务端脚本里轮询状态边沿**。
+
+现成示例：`examples/kubejs/server_scripts/hdam_roll.js` + `examples/datapack/hdam/`
+（起手环 + 完美翻滚残影 + 收势环，含 `phase: success` 规格；起手**不带**残影）。
+
+要点：
+
+1. `Java.loadClass('全类名')` 必须在脚本顶层调用一次（每 tick 重复加载会反复查表）。
+2. `PlayerEvents.tick` 只对服务端玩家触发，且只在 `kubejs/server_scripts/`（SERVER 作用域）里有意义。
+3. 用"上升沿/下降沿"而不是"每 tick 上报"：`SignalDispatcher` 的同 tick 去重挡不住跨 tick 的重复上报。
+4. 起手 `emitDir(..., durationTicks)` 的时长决定残影采样窗口；把它设成动作窗口长度，残影才会覆盖全程。
+5. 收尾若要有特效（环/屏幕），必须显式 `emitEnd`；到期自动 END 不播特效（见 §7.7）。
+6. 只调**公开**静态成员。第三方模组的内部类名/签名不保证稳定，升级后要重新核对。
+7. 想让该来源的信号用专属特效：规格里写 `"source": "evasionstuntcore:kubejs"` 并给更高的 `priority`。
+8. **"完美翻滚"怎么判**：轮询只能知道"翻滚开始了"，躲没躲掉要靠 `StuntEvents.avoided`
+   （= 这一下伤害被别人取消了，见 §6.5）+ 动作模组自己的窗口：
+
+```js
+// 前提：const $Dodge = Java.loadClass('com.heizer.hdam.player.Dodge')（脚本顶层一次）
+let reported = {}   // uuid -> true，本次窗口只报一次
+
+StuntEvents.avoided(event => {
+    if (event.byEvasionStuntCore) return          // 本库无敌帧挡的不算躲闪
+    let player = event.entity
+    if (!$Dodge.isDodging(player)) return         // 不是翻滚窗口里的取消
+    let key = String(player.uuid)
+    if (reported[key] === true) return             // 同一窗口多段伤害只算一次
+    reported[key] = true
+    StuntCore.emitSuccess(player, 'roll', 5)      // 这次翻滚真的躲掉了；5 = 残影采样窗口
+})
+```
+
+判定要点（重要，容易踩）：
+
+- **真值来源用动作模组自己的窗口**（`isDodging`），不要用自己记的"翻滚开始"状态：翻滚与受击落在同一刻时，
+  伤害派发可能早于 `PlayerEvents.tick`，你自己记的条目还没建立。
+- **一个窗口只报一次**：窗口内多段伤害/多支箭会各触发一次 `avoided`，不去重就会刷出一串 SUCCESS
+  （同 tick 的重复会被 `SignalDispatcher` 吞掉，**跨 tick 的不会**）。
+- **判不出"是谁挡的"**：脚本只能知道"这一下被取消了"。翻滚窗口内如果有盾牌/别的 i-frame/脚本自己
+  `event.cancel()` 同时生效，也会被算成完美翻滚。要区分只能上 mixin 抓取消者（见 §13 第 11 条）。
+- **要看到反馈得自己写 `phase: success` 规格**（示例：`examples/datapack/hdam/.../hdam_roll_success.json`）；
+  只发信号不写规格，画面上什么都不会发生。
+- **残影挂在 `success` 规格上就只在完美闪避时出现**：起手规格不写 `afterimage` 就不会有轨迹。
+  `emitSuccess` 的第 3 个参数是采样窗口（`5` = 5 刻内 5 个采样），省略则为 0 → 只有一个定格残影；
+  它不影响已排的 END，也不会产生调度条目。
+- **残影是纯客户端开销**：服务端只为每次信号发一个小包，采样与重绘都在客户端刻/渲染阶段完成
+  （与"每 tick 一个采样"有关的成本只在客户端，且受 `effects.afterimage_max_instances` /
+  `afterimage_quality` 约束）。
+- 脚本里记的 `rolling` / `reported` 条目在窗口正常关闭时清理；玩家在窗口内掉线会残留一条（几十字节，可忽略；
+  长期服可在 `PlayerEvents.loggedOut` 里一并清掉）。
+<!-- Added 2026-12-11 / 2026-12-11 新增 -->
 
 ---
 
@@ -484,8 +692,10 @@ PlayerEvents.tick(event => {
 | `effects.afterimage_max_instances` | `32` | 0–512 | 残影全局上限（0 = 关残影） |
 | `effects.afterimage_quality` | `2` | 0–2 | 0=关 / 1=位置+朝向 / 2=含四肢姿态 |
 | `effects.afterimage_min_distance` | `0.5` | 0–16 | 残影离相机小于该值不绘制（第一人称防遮挡），0 = 关闭 |
-| `effects.broadcast_radius` | `48` | 1–256 | 破风粒子广播半径 |
+| `effects.broadcast_radius` | `48` | 1–256 | 破风**粒子**广播半径（音效范围由 `volume` 决定，见 §7.3） |
+| `effects.breakwind_sound` | `true` | — | 破风音效全局开关（关掉后粒子/环/屏幕照常；2026-12-11 新增） |
 | `security.allow_client_report` | `false` | — | 预留：目前没有客户端上报包 |
+| `events.report_cancelled_damage` | `true` | — | 是否派发 `IncomingDamageCancelledEvent` / `StuntEvents.avoided`（2026-12-11 新增） |
 
 `config/evasionstuntcore-client.toml`（仅客户端）：
 
@@ -543,10 +753,16 @@ if (!(entity instanceof AbstractClientPlayer player)) return;
 4. **脚本侧没有 `registerEffect` / `playEffect`**：运行时换特效只能改数据包 JSON + `/reload`。
 5. **残影只画玩家模型本体**：不含盔甲、手持物、名字牌（透明 alpha 只能用"模型顶点色"实现，见 12.4）。
 6. **同 `priority` 的规格并列时没有确定性顺序**：需要稳定结果请显式分层。
-7. **事件优先级方向未实测**：本文的建议来自社区惯例，接入时建议自己验证。
+7. **事件优先级方向已核实**：`HIGHEST → LOWEST`，同优先级按注册顺序（mod 加载顺序）；
+   `bus 8.0.5` 的 `EventBus` 只是跳过"不接收取消"的监听器，从不中断遍历。
 8. **方向不归一化**：只当作朝向使用。
 9. **残影/环的"他人可见"需要联机验证**：单机已确认，多人建议双客户端自测。
 10. **协议版本必须两端一致**（当前 3），否则握手拒绝。
+11. **伤害被取消的通知没有"取消者"信息**：`IncomingDamageCancelledEvent` 只能说明"被取消了"，
+    取消者可能是任何模组/规则/脚本；且同为 `LOWEST` 但比本库更晚注册的取消方会被漏报（2026-12-11）。
+12. **END 规格上的 `afterimage` 层被忽略**：残影只能由 START 启动（见 §7.7）。
+13. **资源包不能新增音效 id**：只能替换已注册 id 的音频（本库自带 4 个锚点，见 §7.8），
+    或覆盖原版 id 的 ogg（会影响所有使用该 id 的模组）。
 
 ---
 
@@ -557,11 +773,12 @@ if (!(entity instanceof AbstractClientPlayer player)) return;
 | 完全没特效 | 服务端是否收到信号（`listEffects` 看规格）；是否有对应 `(kind, phase, source)` 规格；`effects.enabled` |
 | 有信号但画面上没有 | 客户端 `effects.enabled`、`afterimage_quality`；残影是否被 `afterimage_min_distance` 裁掉；环是否被相机刷掉 |
 | 残影糊住第一人称 | 调大 `effects.afterimage_min_distance`（如 1.0） |
-| 破风没声音 | 粒子/音效 id 是否拼错（拼错只 WARN 一次）；音量与距离；`broadcast_radius` |
+| 破风没声音 | 粒子/音效 id 是否拼错（拼错只 WARN 一次）；`effects.breakwind_sound` 是否为 `true`；该规格有没有写 `"sound": "none"`；`volume` 是否太小（它也决定可听半径）；玩家自己的「玩家」音量滑条 |
 | 连不上服务器 | 两端协议版本是否一致（当前 3） |
 | 脚本没反应 | 是否 `kubejs/server_scripts/`；`/evasionstuntcore sources` 看 `KubeJS integration`；脚本控制台是否报错 |
 | 改 JSON 没生效 | 用 `/evasionstuntcore reload`；文件路径与 JSON 语法 |
 | `StuntEvents.ended` 不出现 | 到期也会触发；若是旧版本请更新 |
+| `StuntEvents.avoided` 不出现 | `events.report_cancelled_damage` 是否为 `true`；那次伤害是否**真的**被取消（DEBUG 行 `incoming damage cancelled ... byEsc=`）；取消方是否在 `LOWEST` 且比本库更晚注册（会漏报） |
 
 排查长效方案：开发运行的服务端把日志级别调高后，本库会输出 `fx spec=... afterimage(...) screen(...) ring(...)`
 与 `breakwind particles/sound ...` 的 DEBUG 行，能直接看出命中了哪条规格、参数是多少、发给了几个客户端。

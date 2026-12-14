@@ -10,7 +10,7 @@
       "type": "breakwind",
       "at": "success",
       "particle": "minecraft:crit",
-      "sound": "minecraft:entity.player.attack.crit",
+      "sound": "evasionstuntcore:success",
       "volume": 1.0,
       "pitch": 1.0
     },

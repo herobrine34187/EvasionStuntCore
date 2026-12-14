@@ -1,0 +1,35 @@
+{
+  "_comment": "hdam roll END: a soft recovery ring (needs an explicit END; the auto-END on expiry never plays specs)",
+  "_comment_zh": "hdam 翻滚收尾：柔和收势环（必须显式 END；到期自动 END 不播特效）",
+  "trigger": {
+    "kind": "roll",
+    "phase": "end",
+    "source": "evasionstuntcore:kubejs"
+  },
+  "priority": 200,
+  "layers": [
+    {
+      "type": "breakwind",
+      "at": "end",
+      "particle": "minecraft:sweep_attack",
+      "sound": "evasionstuntcore:roll",
+      "count": 8,
+      "spread": 0.25,
+      "speed": 0.03,
+      "volume": 0.5,
+      "pitch": 0.9
+    },
+    {
+      "type": "ring",
+      "at": "end",
+      "color": "#FFFFFF",
+      "alpha": 0.22,
+      "radiusStart": 0.5,
+      "radiusEnd": 1.8,
+      "thickness": 0.24,
+      "segments": 48,
+      "growTicks": 3,
+      "fadeTicks": 4
+    }
+  ]
+}

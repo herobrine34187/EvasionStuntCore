@@ -1,0 +1,38 @@
+{
+  "roll": {
+    "subtitle": "sound.evasionstuntcore.roll",
+    "sounds": [
+      {
+        "name": "minecraft:entity.generic.small_fall",
+        "type": "event"
+      }
+    ]
+  },
+  "dodge": {
+    "subtitle": "sound.evasionstuntcore.dodge",
+    "sounds": [
+      {
+        "name": "minecraft:entity.player.attack.sweep",
+        "type": "event"
+      }
+    ]
+  },
+  "parry": {
+    "subtitle": "sound.evasionstuntcore.parry",
+    "sounds": [
+      {
+        "name": "minecraft:item.shield.block",
+        "type": "event"
+      }
+    ]
+  },
+  "success": {
+    "subtitle": "sound.evasionstuntcore.success",
+    "sounds": [
+      {
+        "name": "minecraft:entity.player.attack.crit",
+        "type": "event"
+      }
+    ]
+  }
+}

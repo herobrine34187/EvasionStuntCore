@@ -67,11 +67,25 @@ public final class StuntKubeBindings {
 
     /** Report a SUCCESS signal (perfect dodge / successful parry). / 上报 SUCCESS 信号（完美闪避/弹反成功）。 */
     public boolean emitSuccess(Entity entity, String kindName) {
+        return emitSuccess(entity, kindName, 0);
+    }
+
+    /**
+     * SUCCESS with an afterimage sampling window (0 = a single frozen ghost).
+     * 带残影采样窗口的 SUCCESS（0 = 一个定格残影）。
+     *
+     * <p>Handy for "perfect dodge should leave a trail": the window only affects client trails.
+     * 适合"完美闪避要拖残影"：窗口只影响客户端轨迹。
+     *
+     * <p>Added 2026-12-11.
+     * <p>2026-12-11 新增。
+     */
+    public boolean emitSuccess(Entity entity, String kindName, int durationTicks) {
         StuntKind kind = parseKind(kindName);
         if (entity == null || kind == null || !(entity.level() instanceof ServerLevel level)) {
             return false;
         }
-        return StuntApi.emitSuccess(level, entity, kind, EvasionStuntCore.rl("kubejs"));
+        return StuntApi.emitSuccess(level, entity, kind, durationTicks, EvasionStuntCore.rl("kubejs"));
     }
 
     /** Report an END signal. / 上报 END 信号。 */

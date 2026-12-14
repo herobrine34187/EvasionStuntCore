@@ -3,19 +3,23 @@ package herobrine34187.evasionstuntcore;
 import com.mojang.logging.LogUtils;
 import herobrine34187.evasionstuntcore.command.StuntCommands;
 import herobrine34187.evasionstuntcore.config.EscConfig;
+import herobrine34187.evasionstuntcore.core.DamageCancelObserver;
 import herobrine34187.evasionstuntcore.core.InvulnerabilityManager;
 import herobrine34187.evasionstuntcore.core.SignalDispatcher;
 import herobrine34187.evasionstuntcore.effect.EffectRegistry;
 import herobrine34187.evasionstuntcore.network.ModPayloads;
 import herobrine34187.evasionstuntcore.registry.ModAttachments;
+import herobrine34187.evasionstuntcore.registry.ModSounds;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import org.slf4j.Logger;
 
 /**
@@ -37,12 +41,20 @@ public final class EvasionStuntCore {
 
     public EvasionStuntCore(IEventBus modBus, ModContainer container) {
         ModAttachments.register(modBus);
+        // Added 2026-12-11: our own sound ids, so a resource pack can replace the audio.
+        // 2026-12-11 新增：本库自有音效 id，资源包可直接替换音频。
+        ModSounds.register(modBus);
         container.registerConfig(ModConfig.Type.COMMON, EscConfig.COMMON_SPEC);
         container.registerConfig(ModConfig.Type.CLIENT, EscConfig.CLIENT_SPEC);
 
         modBus.addListener(ModPayloads::register);
 
         NeoForge.EVENT_BUS.addListener(InvulnerabilityManager::onIncomingDamage);
+        // LOWEST + receiveCanceled, so we see the final cancellation state after every other listener.
+        // LOWEST + receiveCanceled：在所有其它监听器之后读取最终的取消状态。
+        // Added 2026-12-11 / 2026-12-11 新增。
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, true,
+                LivingIncomingDamageEvent.class, DamageCancelObserver::onIncomingDamage);
         NeoForge.EVENT_BUS.addListener(SignalDispatcher::onServerTick);
         NeoForge.EVENT_BUS.addListener(EffectRegistry::onAddReloadListener);
         NeoForge.EVENT_BUS.addListener(StuntCommands::register);

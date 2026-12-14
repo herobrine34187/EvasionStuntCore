@@ -8,6 +8,13 @@ import net.minecraft.resources.ResourceLocation;
  *
  * <p>Created 2026-12-09.
  * <p>2026-12-09 创建。
+ *
+ * <p>{@code durationTicks} means two different things depending on the phase: for START it is the
+ * scheduled stunt length (END fires at {@code startTick + durationTicks}), for SUCCESS it is only the
+ * client afterimage sampling window and never creates a scheduled entry.
+ * <p>{@code durationTicks} 的含义随相位不同：START 是调度时长（到 {@code startTick + durationTicks} 自动 END），
+ * SUCCESS 只是客户端残影采样窗口，不会产生调度条目。
+ * <!-- Added 2026-12-11 / 2026-12-11 新增 -->
  */
 public record StuntSignal(
         int entityId,

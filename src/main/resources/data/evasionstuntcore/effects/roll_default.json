@@ -7,31 +7,19 @@
   "priority": 100,
   "layers": [
     {
-      "type": "breakwind",
-      "at": "start",
-      "particle": "minecraft:sweep_attack",
-      "sound": "minecraft:entity.player.attack.sweep",
-      "volume": 0.8,
-      "pitch": 1.15
-    },
-    {
-      "type": "ring",
-      "at": "start",
-      "color": "#FFFFFF",
-      "alpha": 0.3,
-      "radiusStart": 0.6,
-      "radiusEnd": 2.4,
-      "thickness": 0.32,
-      "segments": 48,
-      "growTicks": 5,
-      "fadeTicks": 7
-    },
-    {
       "type": "screen",
       "at": "start",
       "fovPunch": 6.0,
       "vignette": 0.25,
       "fadeTicks": 6
+    },
+    {
+      "type": "breakwind",
+      "at": "start",
+      "count": 0,
+      "sound": "evasionstuntcore:roll",
+      "volume": 0.8,
+      "pitch": 1.15
     }
   ]
 }

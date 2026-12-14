@@ -1,0 +1,39 @@
+{
+  "_comment": "hdam roll START: breakwind + ring + FOV punch only. Afterimages are reserved for a perfect dodge.",
+  "_comment_zh": "hdam 翻滚起手：只有破风 + 环 + FOV 冲击。残影只留给完美闪避。",
+  "trigger": {
+    "kind": "roll",
+    "phase": "start",
+    "source": "evasionstuntcore:kubejs"
+  },
+  "priority": 200,
+  "layers": [
+    {
+      "type": "breakwind",
+      "at": "start",
+      "particle": "minecraft:sweep_attack",
+      "sound": "evasionstuntcore:roll",
+      "volume": 0.8,
+      "pitch": 1.15
+    },
+    {
+      "type": "ring",
+      "at": "start",
+      "color": "#FFFFFF",
+      "alpha": 0.28,
+      "radiusStart": 0.6,
+      "radiusEnd": 2.4,
+      "thickness": 0.32,
+      "segments": 48,
+      "growTicks": 4,
+      "fadeTicks": 6
+    },
+    {
+      "type": "screen",
+      "at": "start",
+      "fovPunch": 6.0,
+      "vignette": 0.25,
+      "fadeTicks": 6
+    }
+  ]
+}

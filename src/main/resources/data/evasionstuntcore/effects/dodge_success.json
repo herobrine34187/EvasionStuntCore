@@ -1,0 +1,18 @@
+{
+  "trigger": {
+    "kind": "dodge",
+    "phase": "success",
+    "source": "*"
+  },
+  "priority": 100,
+  "layers": [
+    {
+      "type": "afterimage",
+      "count": 1,
+      "intervalTicks": 2,
+      "alpha": 0.55,
+      "color": "#66CCFF",
+      "fadeTicks": 10
+    }
+  ]
+}

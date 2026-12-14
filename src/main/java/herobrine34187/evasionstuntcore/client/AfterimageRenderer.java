@@ -47,8 +47,11 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
  *   <li>They use {@link RenderType#entityTranslucent} plus the model's vertex alpha, which is the only
  *       way to get real transparency without a custom shader.</li>
  *   <li>使用 {@link RenderType#entityTranslucent} 加模型顶点 alpha；这是不写自定义 shader 时唯一能得到真透明的方式。</li>
- *   <li>MVP supports players only (P2 actors); other {@code LivingEntity}s need a generalised pass (see P3).</li>
- *   <li>MVP 只支持玩家（P2 的主体）；其它 {@code LivingEntity} 需要通用化处理（见 P3）。</li>
+ *   <li>Players use the captured PlayerModel snapshot; other {@code LivingEntity}s are drawn through their own
+ *       {@code EntityRenderer} with a translucent render type and a vertex alpha/colour wrapper (generalised
+ *       2026-12-14, round 12).</li>
+ *   <li>玩家用采样的 PlayerModel 快照绘制；其它 {@code LivingEntity} 通过自己的 {@code EntityRenderer} 加半透明
+ *       渲染类型与顶点 alpha/染色包装器绘制（2026-12-14 第 12 轮泛化）。</li>
  * </ul>
  *
  * <p>Added 2026-12-09: replaces the "TODO: render actual ghosts" placeholder of the skeleton.
@@ -91,7 +94,39 @@ public final class AfterimageRenderer {
 
     private static final Map<Integer, Session> SESSIONS = new HashMap<>();
 
+    /**
+     * Reused immediate buffer, same reason as the wind ring: a fresh 32 KB {@link ByteBufferBuilder}
+     * every frame while ghosts fade was pure churn.
+     * 复用的立即模式缓冲，原因同破风环：残影淡出期间每帧新建 32 KB {@link ByteBufferBuilder} 只是白扔。
+     *
+     * <p>Added 2026-12-11.
+     * <p>2026-12-11 新增。
+     */
+    private static ByteBufferBuilder sharedBufferBuilder;
+    private static MultiBufferSource.BufferSource sharedBuffers;
+
     private AfterimageRenderer() {
+    }
+
+    /** Lazily creates the shared buffer source (render thread only). / 懒加载共享缓冲源（仅渲染线程）。 */
+    private static MultiBufferSource.BufferSource sharedBuffers() {
+        if (sharedBuffers == null) {
+            sharedBufferBuilder = new ByteBufferBuilder(32768);
+            sharedBuffers = MultiBufferSource.immediate(sharedBufferBuilder);
+        }
+        return sharedBuffers;
+    }
+
+    /** Cheap check: are there any ghosts left to draw this frame? / 轻量检查：这一帧还有残影要画吗。 */
+    private static boolean hasGhosts() {
+        synchronized (SESSIONS) {
+            for (Session session : SESSIONS.values()) {
+                if (!session.ghosts.isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Starts (or restarts) the trail for the payload's entity. / 为包里的实体开始（或重启）残影。 */
@@ -163,15 +198,25 @@ public final class AfterimageRenderer {
             return;
         }
         Entity entity = minecraft.level.getEntity(session.entityId);
-        if (!(entity instanceof AbstractClientPlayer player)) {
+        if (entity instanceof AbstractClientPlayer player) {
+            float headYaw = Mth.wrapDegrees(player.yHeadRot - player.yBodyRot);
+            session.ghosts.add(new Ghost(
+                    player.getX(), player.getY(), player.getZ(),
+                    player.yBodyRot, headYaw, player.getXRot(),
+                    player.walkAnimation.position(1.0F), player.walkAnimation.speed(1.0F),
+                    (float) player.tickCount, player.isCrouching(), session.age));
+        } else if (entity instanceof net.minecraft.world.entity.LivingEntity living) {
+            // Generalised 2026-12-14 (round 12): non-player living entities (e.g. TLM maids) also leave ghosts.
+            // The snapshot only needs position/body yaw; the ghost is drawn through the entity's own renderer.
+            // 2026-12-14 泛化（第 12 轮）：非玩家活体（如 TLM 女仆）也会留下残影。
+            // 快照只需要位置/躯干 yaw；残影通过实体自己的渲染器绘制。
+            session.ghosts.add(new Ghost(
+                    living.getX(), living.getY(), living.getZ(),
+                    living.getYRot(), 0.0F, living.getXRot(),
+                    0.0F, 0.0F, (float) living.tickCount, false, session.age));
+        } else {
             return;
         }
-        float headYaw = Mth.wrapDegrees(player.yHeadRot - player.yBodyRot);
-        session.ghosts.add(new Ghost(
-                player.getX(), player.getY(), player.getZ(),
-                player.yBodyRot, headYaw, player.getXRot(),
-                player.walkAnimation.position(1.0F), player.walkAnimation.speed(1.0F),
-                (float) player.tickCount, player.isCrouching(), session.age));
         while (session.ghosts.size() > session.maxGhosts) {
             session.ghosts.remove(0);
         }
@@ -218,6 +263,12 @@ public final class AfterimageRenderer {
         if (minecraft.level == null || minecraft.player == null) {
             return;
         }
+        // Sessions without ghosts are still alive for a few ticks; do not even build a buffer for them.
+        // 还有几刻内会话存在但已经没有残影，这时连缓冲都不必建。
+        // Added 2026-12-11 / 2026-12-11 新增。
+        if (!hasGhosts()) {
+            return;
+        }
 
         EntityRenderDispatcher dispatcher = minecraft.getEntityRenderDispatcher();
         Camera camera = event.getCamera();
@@ -226,24 +277,37 @@ public final class AfterimageRenderer {
 
         // A private buffer source keeps vanilla's entity batches untouched.
         // 私有 buffer source，避免干扰原版实体批次。
-        MultiBufferSource.BufferSource buffers = MultiBufferSource.immediate(new ByteBufferBuilder(32768));
+        // Changed 2026-12-11: reused instead of allocated per frame / 2026-12-11 变更：改为复用，不再每帧新建。
+        MultiBufferSource.BufferSource buffers = sharedBuffers();
         try {
             synchronized (SESSIONS) {
                 for (Session session : SESSIONS.values()) {
                     Entity entity = minecraft.level.getEntity(session.entityId);
-                    if (!(entity instanceof AbstractClientPlayer player)) {
-                        continue;
-                    }
-                    EntityRenderer<? super AbstractClientPlayer> generic = dispatcher.getRenderer(player);
-                    if (!(generic instanceof PlayerRenderer renderer)) {
-                        continue;
-                    }
-                    ResourceLocation texture = renderer.getTextureLocation(player);
-                    PlayerModel<AbstractClientPlayer> model = renderer.getModel();
-                    VertexConsumer buffer = buffers.getBuffer(RenderType.entityTranslucent(texture));
+                    if (entity instanceof AbstractClientPlayer player) {
+                        EntityRenderer<? super AbstractClientPlayer> generic = dispatcher.getRenderer(player);
+                        if (!(generic instanceof PlayerRenderer renderer)) {
+                            continue;
+                        }
+                        ResourceLocation texture = renderer.getTextureLocation(player);
+                        PlayerModel<AbstractClientPlayer> model = renderer.getModel();
+                        VertexConsumer buffer = buffers.getBuffer(RenderType.entityTranslucent(texture));
 
-                    for (Ghost ghost : session.ghosts) {
-                        renderGhost(poseStack, cameraPos, model, buffer, player, session, ghost, quality);
+                        for (Ghost ghost : session.ghosts) {
+                            renderGhost(poseStack, cameraPos, model, buffer, player, session, ghost, quality);
+                        }
+                    } else if (entity instanceof net.minecraft.world.entity.LivingEntity living) {
+                        // Generalised 2026-12-14 (round 12): draw non-player ghosts through the entity's own
+                        // EntityRenderer with a translucent render type and a vertex-alpha/colour wrapper.
+                        // 2026-12-14 泛化（第 12 轮）：非玩家残影用实体自己的 EntityRenderer 绘制，
+                        // 渲染类型改为半透明，并用顶点包装器乘透明度/染色。
+                        @SuppressWarnings("unchecked")
+                        EntityRenderer<? super net.minecraft.world.entity.LivingEntity> renderer =
+                                (EntityRenderer<? super net.minecraft.world.entity.LivingEntity>) (EntityRenderer<?>) dispatcher.getRenderer(living);
+                        ResourceLocation texture = renderer.getTextureLocation(living);
+                        RenderType ghostType = RenderType.entityTranslucent(texture);
+                        for (Ghost ghost : session.ghosts) {
+                            renderLivingGhost(poseStack, cameraPos, renderer, living, session, ghost, ghostType, buffers);
+                        }
                     }
                 }
             }
@@ -252,6 +316,117 @@ public final class AfterimageRenderer {
             EvasionStuntCore.LOG.error("[EvasionStuntCore] afterimage render failed", t);
         } finally {
             buffers.endBatch();
+            // Reset the shared builder for the next frame. / 为下一帧清空共享缓冲。
+            // Added 2026-12-11 / 2026-12-11 新增。
+            if (sharedBufferBuilder != null) {
+                sharedBufferBuilder.clear();
+            }
+        }
+    }
+
+    /**
+     * Renders one ghost of a non-player living entity through its own EntityRenderer (translucent + fading).
+     * 通过实体自己的 EntityRenderer 绘制一个非玩家残影（半透明 + 淡出）。
+     * Added 2026-12-14 (round 12) / 2026-12-14 新增（第 12 轮）。
+     */
+    private static void renderLivingGhost(PoseStack poseStack, Vec3 cameraPos,
+                                          EntityRenderer<? super net.minecraft.world.entity.LivingEntity> renderer,
+                                          net.minecraft.world.entity.LivingEntity entity, Session session,
+                                          Ghost ghost, RenderType ghostType, MultiBufferSource delegateBuffers) {
+        double minDistance = EscConfig.COMMON.afterimageMinDistance.get();
+        if (minDistance > 0.0D) {
+            double dx = ghost.x - cameraPos.x;
+            double dz = ghost.z - cameraPos.z;
+            double bodyMaxY = ghost.y + Math.max(0.2D, entity.getBbHeight());
+            double dy = cameraPos.y < ghost.y ? ghost.y - cameraPos.y
+                    : (cameraPos.y > bodyMaxY ? cameraPos.y - bodyMaxY : 0.0D);
+            if (dx * dx + dy * dy + dz * dz < minDistance * minDistance) {
+                return;
+            }
+        }
+        float fade = 1.0F - (float) (session.age - ghost.bornAge) / (float) session.fade;
+        if (fade <= 0.0F) {
+            return;
+        }
+        int alpha = Mth.clamp((int) (session.alpha * fade * 255.0F), 0, 255);
+        // Fixed 2026-12-14 (round 13): only request types with the same vertex format as entityTranslucent get the
+        // translucent/alpha buffer. Other formats (text/name tag, items, lines, block sheets...) used to be mapped to
+        // entityTranslucent too and crashed in BufferBuilder.endLastVertex with
+        // "Missing elements in vertex: UV1, Normal"; they now pass through to their own buffer unchanged.
+        // 2026-12-14 修复（第 13 轮）：只有与 entityTranslucent 同顶点格式的渲染类型才换成半透明/带 alpha 的 buffer。
+        // 其它格式（文字/名牌、物品、线框、方块表等）以前也被映射成 entityTranslucent，导致
+        // BufferBuilder.endLastVertex 抛 "Missing elements in vertex: UV1, Normal"；现在原样走各自的 buffer。
+        MultiBufferSource ghostBuffers = type -> {
+            if (type.format() == ghostType.format()) {
+                return new AlphaVertexConsumer(delegateBuffers.getBuffer(ghostType), alpha, session.color);
+            }
+            return delegateBuffers.getBuffer(type);
+        };
+        poseStack.pushPose();
+        try {
+            // Call the entity renderer directly (instead of EntityRenderDispatcher.render) so no shadow, flame or
+            // hitbox passes are drawn into our ghost buffer.
+            // 直接调用实体渲染器（不走 EntityRenderDispatcher.render），避免阴影/火焰/碰撞箱等附加绘制进入残影 buffer。
+            // Changed 2026-12-14 (round 13) / 2026-12-14 变更（第 13 轮）。
+            Vec3 offset = renderer.getRenderOffset(entity, 1.0F);
+            poseStack.translate(ghost.x - cameraPos.x + offset.x, ghost.y - cameraPos.y + offset.y,
+                    ghost.z - cameraPos.z + offset.z);
+            renderer.render(entity, ghost.bodyYaw, 1.0F, poseStack, ghostBuffers, LightTexture.FULL_BRIGHT);
+        } finally {
+            poseStack.popPose();
+        }
+    }
+
+    /** VertexConsumer wrapper: tints every vertex with the ghost colour and multiplies its alpha. / 顶点包装器：给每个顶点染色并乘透明度。 */
+    private static final class AlphaVertexConsumer implements VertexConsumer {
+        private final VertexConsumer delegate;
+        private final int alpha;
+        private final int red;
+        private final int green;
+        private final int blue;
+
+        private AlphaVertexConsumer(VertexConsumer delegate, int alpha, int color) {
+            this.delegate = delegate;
+            this.alpha = alpha;
+            this.red = (color >> 16) & 0xFF;
+            this.green = (color >> 8) & 0xFF;
+            this.blue = color & 0xFF;
+        }
+
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            delegate.addVertex(x, y, z);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setColor(int r, int g, int b, int a) {
+            delegate.setColor(red, green, blue, (a * alpha) / 255);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv(float u, float v) {
+            delegate.setUv(u, v);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv1(int u, int v) {
+            delegate.setUv1(u, v);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setUv2(int u, int v) {
+            delegate.setUv2(u, v);
+            return this;
+        }
+
+        @Override
+        public VertexConsumer setNormal(float x, float y, float z) {
+            delegate.setNormal(x, y, z);
+            return this;
         }
     }
 

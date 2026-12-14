@@ -77,7 +77,30 @@ public final class WindRingRenderer {
     private static final List<Ring> RINGS = new ArrayList<>();
     private static final int MAX_RINGS = 32;
 
+    /**
+     * Reused immediate buffer. Allocating a fresh {@link ByteBufferBuilder} every frame while a ring
+     * lives was measurable in a spark profile (buffer construction inside the ring render path), and
+     * every `endBatch()` also triggers a RenderType state setup (expensive with Iris shaders).
+     * 复用的立即模式缓冲。环存活期间每帧新建 {@link ByteBufferBuilder} 在 spark 采样里可见
+     * （构造缓冲出现在环渲染路径上），而且每次 `endBatch()` 都会走一次 RenderType 状态初始化
+     * （装了 Iris 光影时更贵）。
+     *
+     * <p>Added 2026-12-11.
+     * <p>2026-12-11 新增。
+     */
+    private static ByteBufferBuilder sharedBufferBuilder;
+    private static MultiBufferSource.BufferSource sharedBuffers;
+
     private WindRingRenderer() {
+    }
+
+    /** Lazily creates the shared buffer source (render thread only). / 懒加载共享缓冲源（仅渲染线程）。 */
+    private static MultiBufferSource.BufferSource sharedBuffers() {
+        if (sharedBuffers == null) {
+            sharedBufferBuilder = new ByteBufferBuilder(8192);
+            sharedBuffers = MultiBufferSource.immediate(sharedBufferBuilder);
+        }
+        return sharedBuffers;
     }
 
     /** Spawns a ring for the payload's actor, using the signal direction as the ring normal. / 为包里的实体生成一个环。 */
@@ -153,7 +176,9 @@ public final class WindRingRenderer {
 
         Vec3 cameraPos = event.getCamera().getPosition();
         PoseStack poseStack = event.getPoseStack();
-        MultiBufferSource.BufferSource buffers = MultiBufferSource.immediate(new ByteBufferBuilder(8192));
+        // Reuse one buffer source instead of allocating per frame. / 复用同一个缓冲源，不再每帧分配。
+        // Changed 2026-12-11 / 2026-12-11 变更。
+        MultiBufferSource.BufferSource buffers = sharedBuffers();
         try {
             // One buffer for every ring: debugQuads() is QUADS, which can consolidate consecutive geometry.
             // 所有环共用一个 buffer：debugQuads() 是 QUADS，可以合并连续几何。
@@ -168,6 +193,12 @@ public final class WindRingRenderer {
             EvasionStuntCore.LOG.error("[EvasionStuntCore] wind ring render failed", t);
         } finally {
             buffers.endBatch();
+            // BufferSource does not reset the shared builder; clear it so the next frame starts at 0.
+            // BufferSource 不会重置共享缓冲，这里手动清空，下一帧从头写。
+            // Added 2026-12-11 / 2026-12-11 新增。
+            if (sharedBufferBuilder != null) {
+                sharedBufferBuilder.clear();
+            }
         }
     }
 

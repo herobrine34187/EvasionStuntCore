@@ -39,9 +39,25 @@ public final class StuntApi {
 
     /** Convenience: SUCCESS (perfect dodge / successful parry). / 便捷：SUCCESS（完美闪避/弹反成功）。 */
     public static boolean emitSuccess(ServerLevel level, Entity entity, StuntKind kind, ResourceLocation source) {
+        return emitSuccess(level, entity, kind, 0, source);
+    }
+
+    /**
+     * SUCCESS with an afterimage sampling window: {@code durationTicks} is only handed to the client
+     * trails, it never creates a scheduled stunt (only START does that).
+     * 带残影采样窗口的 SUCCESS：{@code durationTicks} 只交给客户端轨迹，不会产生调度条目（只有 START 会）。
+     *
+     * <p>Use this when "the hit was avoided" should leave a trail: 0 = one frozen ghost, N = N samples.
+     * 当"这一下被躲开"需要拖出残影时用它：0 = 一个定格残影，N = N 次采样。
+     *
+     * <p>Added 2026-12-11.
+     * <p>2026-12-11 新增。
+     */
+    public static boolean emitSuccess(ServerLevel level, Entity entity, StuntKind kind, int durationTicks,
+                                      ResourceLocation source) {
         requireServer(level);
         StuntSignal signal = new StuntSignal(
-                entity.getId(), kind, StuntPhase.SUCCESS, level.getGameTime(), 0,
+                entity.getId(), kind, StuntPhase.SUCCESS, level.getGameTime(), durationTicks,
                 0.0F, 0.0F, 0.0F, source, true);
         return SignalDispatcher.emit(level, signal);
     }

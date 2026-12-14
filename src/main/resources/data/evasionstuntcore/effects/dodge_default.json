@@ -7,18 +7,10 @@
   "priority": 100,
   "layers": [
     {
-      "type": "afterimage",
-      "count": 3,
-      "intervalTicks": 2,
-      "alpha": 0.55,
-      "color": "#66CCFF",
-      "fadeTicks": 8
-    },
-    {
       "type": "breakwind",
       "at": "start",
       "particle": "minecraft:sweep_attack",
-      "sound": "minecraft:entity.player.attack.sweep",
+      "sound": "evasionstuntcore:dodge",
       "volume": 0.7,
       "pitch": 1.25
     },
@@ -39,7 +31,7 @@
       "at": "start",
       "fovPunch": 5.0,
       "vignette": 0.2,
-      "fadeTicks": 5
+      "fadeTicks": 16
     }
   ]
 }
