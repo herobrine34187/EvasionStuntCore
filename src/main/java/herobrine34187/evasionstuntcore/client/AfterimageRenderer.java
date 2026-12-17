@@ -6,7 +6,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
@@ -349,31 +351,65 @@ public final class AfterimageRenderer {
             return;
         }
         int alpha = Mth.clamp((int) (session.alpha * fade * 255.0F), 0, 255);
-        // Fixed 2026-12-14 (round 13): only request types with the same vertex format as entityTranslucent get the
-        // translucent/alpha buffer. Other formats (text/name tag, items, lines, block sheets...) used to be mapped to
-        // entityTranslucent too and crashed in BufferBuilder.endLastVertex with
-        // "Missing elements in vertex: UV1, Normal"; they now pass through to their own buffer unchanged.
-        // 2026-12-14 修复（第 13 轮）：只有与 entityTranslucent 同顶点格式的渲染类型才换成半透明/带 alpha 的 buffer。
-        // 其它格式（文字/名牌、物品、线框、方块表等）以前也被映射成 entityTranslucent，导致
-        // BufferBuilder.endLastVertex 抛 "Missing elements in vertex: UV1, Normal"；现在原样走各自的 buffer。
+        // Fixed 2026-12-17: complex renderers (e.g. TLM Gecko maids with held items) request several render types
+        // from the MultiBufferSource in one draw. A single shared immediate BufferSource ends the previous builder
+        // when another render type is requested ("Not building!"), and a renderer that throws mid-draw can leak its
+        // own pose stack pushes into the level PoseStack ("Pose stack not empty"). Use one private ByteBufferBuilder
+        // + BufferBuilder per requested render type for this ghost, and render on a local PoseStack so nothing can
+        // unbalance the shared level PoseStack.
+        // 2026-12-17 修复：复杂渲染器（如持物品的 TLM Gecko 女仆）会在一次绘制里请求多个 RenderType。单个共享的
+        // immediate BufferSource 在请求另一种 RenderType 时会把前一个 builder 结束掉（"Not building!"）；而中途抛异常
+        // 的渲染器会把自身的 pushPose 泄漏到关卡 PoseStack（"Pose stack not empty"）。这里改为每个被请求的
+        // RenderType 使用独立的 ByteBufferBuilder + BufferBuilder，并在本地 PoseStack 上绘制，避免污染共享栈。
+        Map<RenderType, ByteBufferBuilder> ghostByteBuffers = new java.util.LinkedHashMap<>();
+        Map<RenderType, BufferBuilder> ghostBuilders = new java.util.LinkedHashMap<>();
         MultiBufferSource ghostBuffers = type -> {
-            if (type.format() == ghostType.format()) {
-                return new AlphaVertexConsumer(delegateBuffers.getBuffer(ghostType), alpha, session.color);
+            BufferBuilder builder = ghostBuilders.get(type);
+            if (builder == null) {
+                ByteBufferBuilder byteBuffer = new ByteBufferBuilder(Math.max(256, type.bufferSize()));
+                builder = new BufferBuilder(byteBuffer, type.mode(), type.format());
+                ghostByteBuffers.put(type, byteBuffer);
+                ghostBuilders.put(type, builder);
             }
-            return delegateBuffers.getBuffer(type);
+            if (type.format() == ghostType.format()) {
+                return new AlphaVertexConsumer(builder, alpha, session.color);
+            }
+            return builder;
         };
-        poseStack.pushPose();
+        PoseStack localPose = new PoseStack();
+        localPose.last().pose().set(poseStack.last().pose());
+        localPose.last().normal().set(poseStack.last().normal());
         try {
             // Call the entity renderer directly (instead of EntityRenderDispatcher.render) so no shadow, flame or
             // hitbox passes are drawn into our ghost buffer.
             // 直接调用实体渲染器（不走 EntityRenderDispatcher.render），避免阴影/火焰/碰撞箱等附加绘制进入残影 buffer。
             // Changed 2026-12-14 (round 13) / 2026-12-14 变更（第 13 轮）。
             Vec3 offset = renderer.getRenderOffset(entity, 1.0F);
-            poseStack.translate(ghost.x - cameraPos.x + offset.x, ghost.y - cameraPos.y + offset.y,
+            localPose.translate(ghost.x - cameraPos.x + offset.x, ghost.y - cameraPos.y + offset.y,
                     ghost.z - cameraPos.z + offset.z);
-            renderer.render(entity, ghost.bodyYaw, 1.0F, poseStack, ghostBuffers, LightTexture.FULL_BRIGHT);
+            renderer.render(entity, ghost.bodyYaw, 1.0F, localPose, ghostBuffers, LightTexture.FULL_BRIGHT);
         } finally {
-            poseStack.popPose();
+            // Flush each private render-type buffer independently. / 独立提交每个私有 RenderType 的缓冲。
+            // Added 2026-12-17 / 2026-12-17 新增。
+            for (Map.Entry<RenderType, BufferBuilder> entry : ghostBuilders.entrySet()) {
+                RenderType type = entry.getKey();
+                BufferBuilder builder = entry.getValue();
+                try {
+                    MeshData mesh = builder.build();
+                    if (mesh != null) {
+                        type.draw(mesh);
+                    }
+                } catch (Throwable t) {
+                    EvasionStuntCore.LOG.debug("[EvasionStuntCore] non-player ghost buffer flush failed for {}", type, t);
+                }
+            }
+            for (ByteBufferBuilder byteBuffer : ghostByteBuffers.values()) {
+                try {
+                    byteBuffer.close();
+                } catch (Throwable ignored) {
+                    // Best-effort cleanup for a failed ghost draw. / 残影绘制失败时的尽力清理。
+                }
+            }
         }
     }
 
