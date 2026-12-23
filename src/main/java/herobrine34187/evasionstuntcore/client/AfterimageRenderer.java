@@ -14,6 +14,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 
 import herobrine34187.evasionstuntcore.EvasionStuntCore;
+import herobrine34187.evasionstuntcore.api.client.AfterimagePoseHooks;
 import herobrine34187.evasionstuntcore.config.EscConfig;
 import herobrine34187.evasionstuntcore.effect.FxDirective;
 import herobrine34187.evasionstuntcore.network.StuntFxPayload;
@@ -61,9 +62,11 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
  */
 public final class AfterimageRenderer {
     /** One sampled pose. / 一个采样到的姿态。 */
+    // Added 2026-12-23:18-25: opaque frozen pose snapshots captured with the ghost.
+    // 2026-12-23:18-25 新增：随残影一起捕获的不透明定格姿态快照。
     private record Ghost(double x, double y, double z, float bodyYaw, float headYaw, float pitch,
                          float limbSwing, float limbSwingAmount, float ageInTicks, boolean crouching,
-                         int bornAge) {
+                         int bornAge, Object[] poseSnapshots) {
     }
 
     private static final class Session {
@@ -206,7 +209,8 @@ public final class AfterimageRenderer {
                     player.getX(), player.getY(), player.getZ(),
                     player.yBodyRot, headYaw, player.getXRot(),
                     player.walkAnimation.position(1.0F), player.walkAnimation.speed(1.0F),
-                    (float) player.tickCount, player.isCrouching(), session.age));
+                    (float) player.tickCount, player.isCrouching(), session.age,
+                    AfterimagePoseHooks.capture(player, 1.0F)));
         } else if (entity instanceof net.minecraft.world.entity.LivingEntity living) {
             // Generalised 2026-12-14 (round 12): non-player living entities (e.g. TLM maids) also leave ghosts.
             // The snapshot only needs position/body yaw; the ghost is drawn through the entity's own renderer.
@@ -215,7 +219,8 @@ public final class AfterimageRenderer {
             session.ghosts.add(new Ghost(
                     living.getX(), living.getY(), living.getZ(),
                     living.getYRot(), 0.0F, living.getXRot(),
-                    0.0F, 0.0F, (float) living.tickCount, false, session.age));
+                    0.0F, 0.0F, (float) living.tickCount, false, session.age,
+                    AfterimagePoseHooks.capture(living, 1.0F)));
         } else {
             return;
         }
@@ -387,7 +392,15 @@ public final class AfterimageRenderer {
             Vec3 offset = renderer.getRenderOffset(entity, 1.0F);
             localPose.translate(ghost.x - cameraPos.x + offset.x, ghost.y - cameraPos.y + offset.y,
                     ghost.z - cameraPos.z + offset.z);
-            renderer.render(entity, ghost.bodyYaw, 1.0F, localPose, ghostBuffers, LightTexture.FULL_BRIGHT);
+            // Freeze extension poses around the renderer call; later live actions must not alter this ghost.
+            // 在渲染器调用周围启用定格扩展姿态；后续实时动作不得改变这个残影。
+            // Added 2026-12-23:18-25.
+            AfterimagePoseHooks.beginGhostRender(ghost.poseSnapshots, entity, localPose, null, 1.0F);
+            try {
+                renderer.render(entity, ghost.bodyYaw, 1.0F, localPose, ghostBuffers, LightTexture.FULL_BRIGHT);
+            } finally {
+                AfterimagePoseHooks.endGhostRender(ghost.poseSnapshots, entity);
+            }
         } finally {
             // Flush each private render-type buffer independently. / 独立提交每个私有 RenderType 的缓冲。
             // Added 2026-12-17 / 2026-12-17 新增。
@@ -513,15 +526,23 @@ public final class AfterimageRenderer {
         model.rightArmPose = HumanoidModel.ArmPose.EMPTY;
         model.leftArmPose = HumanoidModel.ArmPose.EMPTY;
         boolean fullPose = quality >= 2;
-        model.setupAnim(player,
-                fullPose ? ghost.limbSwing : 0.0F,
-                fullPose ? ghost.limbSwingAmount : 0.0F,
-                ghost.ageInTicks,
-                fullPose ? ghost.headYaw : 0.0F,
-                fullPose ? ghost.pitch : 0.0F);
+        // Enter the frozen pose context before setupAnim so PA/PAL layers read the sampled snapshot, not live P2 state.
+        // 在 setupAnim 前进入定格姿态上下文，使 PA/PAL 图层读取采样快照而非实时 P2 状态。
+        // Added 2026-12-23:18-25.
+        AfterimagePoseHooks.beginGhostRender(ghost.poseSnapshots, player, poseStack, model, 1.0F);
+        try {
+            model.setupAnim(player,
+                    fullPose ? ghost.limbSwing : 0.0F,
+                    fullPose ? ghost.limbSwingAmount : 0.0F,
+                    ghost.ageInTicks,
+                    fullPose ? ghost.headYaw : 0.0F,
+                    fullPose ? ghost.pitch : 0.0F);
 
-        int color = (alpha << 24) | (session.color & 0xFFFFFF);
-        model.renderToBuffer(poseStack, buffer, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, color);
-        poseStack.popPose();
+            int color = (alpha << 24) | (session.color & 0xFFFFFF);
+            model.renderToBuffer(poseStack, buffer, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, color);
+        } finally {
+            AfterimagePoseHooks.endGhostRender(ghost.poseSnapshots, player);
+            poseStack.popPose();
+        }
     }
 }
