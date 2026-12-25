@@ -5,21 +5,5 @@
     "source": "*"
   },
   "priority": 100,
-  "layers": [
-    {
-      "type": "screen",
-      "at": "start",
-      "fovPunch": 6.0,
-      "vignette": 0.25,
-      "fadeTicks": 6
-    },
-    {
-      "type": "breakwind",
-      "at": "start",
-      "count": 0,
-      "sound": "evasionstuntcore:roll",
-      "volume": 0.8,
-      "pitch": 1.15
-    }
-  ]
+  "layers": []
 }

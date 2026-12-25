@@ -10,7 +10,7 @@
 | Minecraft | 1.21.1 |
 | NeoForge | 21.1.248 及以上（21.1.x） |
 | Java | 21 |
-| 版本 | 0.1.0 |
+| 版本 | 0.2.0 |
 | 许可证 | MIT（见 [LICENSE](LICENSE)） |
 | 作者 | Herobrine34187 |
 | 可选依赖 | KubeJS 2101.7.2+（仅脚本桥需要；没有也能正常跑） |
@@ -153,7 +153,7 @@ function onPerfectDodge(player) {                 // 由你的判定调用
 ```gradle
 dependencies {
     // 运行/编译都依赖；发布时让玩家自行安装，或用 jarJar 内嵌
-    implementation files('libs/evasionstuntcore-0.1.0.jar')
+    implementation files('libs/evasionstuntcore-0.2.0.jar')
 }
 ```
 
@@ -202,6 +202,7 @@ API 都在 `herobrine34187.evasionstuntcore.api` 包下：`StuntApi`、`Invulner
 **Evasion Stunt Core** is a Minecraft 1.21.1 / NeoForge library mod for dodge-and-parry gameplay mods.
 It provides (1) an abstract stunt signal model, (2) server-authoritative invulnerability frames that
 actually cancel damage, (3) data-pack driven visual feedback — afterimage ghosts, breakwind particles
+（0.2.0：默认 `roll_default` 为空层，翻滚无开始音、破风环或屏幕层；闪避与弹反默认特效不变；新增始终发布的 `InvulnerabilityBlockedDamageEvent`）
 and sound, a translucent breakwind ring, and a short FOV/vignette punch — and (4) an optional KubeJS
 bridge that lets scripts both listen to and emit stunt signals.
 

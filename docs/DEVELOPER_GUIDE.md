@@ -197,7 +197,8 @@ static void onStuntSignal(StuntSignalEvent event) {
 |---|---|---|---|
 | `StuntSignalEvent` | 每次 `emit`（未去重时） | ✅ | 不播特效、不触发脚本；其它监听器仍会收到 |
 | `StuntEndedEvent` | 到期 / 显式 END | ❌ | — |
-| `IncomingDamageCancelledEvent` | 来袭伤害结束时已被某人取消（见 §6.5） | ❌ | — |
+| `IncomingDamageCancelledEvent` | 来袭伤害结束时已被某人取消（见 §6.5；受可选报告开关影响） | ❌ | — |
+| `InvulnerabilityBlockedDamageEvent` | P1 无敌实际挡下来袭伤害时同步发布（见 §6.5a；始终发布） | ❌ | — |
 
 **优先级建议**：无敌帧内部用 `EventPriority.HIGH`（先判掉）；玩法模组的伤害处理建议 `LOWEST`，
 以便看到最终伤害值。优先级方向是 `HIGHEST → LOWEST`，同优先级按注册顺序（`bus 8.0.5` 的
@@ -216,6 +217,8 @@ InvulnerabilityApi.revoke(entity);               // 动作被打断时提前解�
 
 - 在 `LivingIncomingDamageEvent` 里 `setCanceled(true)`；**不使用** `Entity#invulnerableTime`
   （那是原版受击冷却，大伤害会穿透，且清零会扰乱原版无敌帧）。
+- 0.2.0 起，如果事件在到达本库前已被其他权威取消，本库不再改标为自身取消；`byEvasionStuntCore` 只表示确实是 P1 挡下的伤害。
+- 0.2.0 起，P1 每次实际挡下活体伤害后都会同步发布 `InvulnerabilityBlockedDamageEvent`（见 §6.5a）。
 - 带 `invulnerability.bypass_tags` 标签的伤害照常生效（默认 `minecraft:bypasses_invulnerability`，
   覆盖 `/kill`、虚空等），标签列表逗号分隔，可被数据包修改。
 - `invulnerability.max_ticks`（默认 200）是防脚本写错的安全阀。
@@ -259,6 +262,25 @@ NeoForge.EVENT_BUS.addListener((IncomingDamageCancelledEvent event) -> {
 });
 ```
 <!-- Added 2026-12-11 / 2026-12-11 新增 -->
+
+### 6.5a 无敌实际挡下伤害的事实 · `InvulnerabilityBlockedDamageEvent`（0.2.0）
+
+`evasionstuntcore:api.event.InvulnerabilityBlockedDamageEvent` 是**仅服务端、不可取消、始终发布**的同步事实：
+P1 的 `InvulnerabilityManager` 真正通过 `setCanceled(true)` 挡下一次活体来袭伤害后，在返回伤害管线前立即 post。
+它不依赖 `events.report_cancelled_damage`，也不经过 `DamageCancelObserver` 的可选报告门控；若事件已被别人取消、目标不是活体、伤害带 bypass 或不在无敌窗口，则不会发布。字段：`getLevel()`（ServerLevel）、`getEntity()`（被保护的 LivingEntity）、`getSource()`（DamageSource）、`getGameTick()`。
+
+- 用途：动作模组在自己的无敌窗口内也需要知道“命中被挡下了”，例如翻滚判定期已是无敌，但仍要把这次命中转化为闪避。
+- 它是事实，不是取消决策点；监听器不能“放行”原始伤害。若需要允许伤害穿透，应使用既有 `invulnerability.bypass_tags`，或在该伤害进入 P1 之前由更高优先级取消/改写。
+- 不要把它等同于 `IncomingDamageCancelledEvent`：后者是派发末尾的综合报告，可能被关闭，也会报告其他模组的取消；本事件只表示 P1 实际挡下了这一下。监听器应快速执行，异常由监听方自行兜底，避免破坏伤害管线。
+
+```java
+NeoForge.EVENT_BUS.addListener((InvulnerabilityBlockedDamageEvent event) -> {
+    // Called synchronously after P1 cancelled this hit with its own invulnerability.
+    // 在 P1 用自己的无敌取消本次命中后同步调用。
+    MyMod.onBlockedHit(event.getEntity(), event.getSource(), event.getGameTick());
+});
+```
+<!-- Added 2026-12-24:19-01 for the 0.2.0 roll conversion / 2026-12-24:19-01 为 0.2.0 翻滚转化新增 -->
 
 ---
 
@@ -324,7 +346,7 @@ data/<namespace>/effects/<name>.json
 
 | 文件 | 触发 | 层 |
 |---|---|---|
-| `roll_default.json` | `roll/start` | breakwind(`evasionstuntcore:roll`, 0.8/1.15) + ring(α0.30, 0.6→2.4, 厚0.32, 5g/7f) + screen(6.0/0.25/6) |
+| `roll_default.json` | `roll/start` | `layers: []`（2026-12-24：默认翻滚不产生开始音效、破风环或屏幕层；仅保留信号与脚本生命周期。结束音由玩法模组负责） |
 | `dodge_default.json` | `dodge/start` | **afterimage**(3, 2t, 0.55, `#66CCFF`, 8) + breakwind(`evasionstuntcore:dodge`, 0.7/1.25) + ring(α0.30, 0.5→2.2, 厚0.30, 5/7) + screen(5.0/0.20/5) |
 | `parry_guard.json` | `parry/start` | ring(α0.22, 0.4→1.6, 厚0.24, 4/6) + screen(3.0/0.10/4) —— 刻意没有粒子/音效（想加就自己写规格 + `breakwind` 层，`evasionstuntcore:parry` 是现成锚点） |
 | `parry_default.json` | `parry/success` | breakwind(`evasionstuntcore:success`, 1.0/1.0) + ring(α0.40, 0.7→3.0, 厚0.40, 4/8) + screen(8.0/0.35/8) |
